@@ -6,3 +6,4 @@
 *.md text eol=lf
 *.yml text eol=lf
 LICENSE text eol=lf
+# GitHub Linguist & line-ending normalization
