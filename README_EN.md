@@ -25,8 +25,8 @@
 > **Version & Policy Validity Notice**
 >
 > The design, CLI flags, and compliance reasoning in this repository apply **only to the versions and Google policies verified at the time of authoring (December 2026)**:
-> - Google Antigravity CLI: `v1.5.22`
-> - OpenCode: `v2.6.4`
+> - Google Antigravity CLI: `v1.5.22`–`v1.6.1`
+> - OpenCode: `v2.6.4`–`v2.6.5`
 > - [Google Antigravity Additional Terms of Service](https://antigravity.google/terms/) and [Official FAQ](https://antigravity.google/docs/faq.md) as of December 2026
 >
 > Google may change its Terms of Service, usage policies, CLI flags, model names, concurrency limits, or quota rules at any time without notice. Users are responsible for reviewing the latest official terms and documentation before use. **If future changes render this invocation pattern non-compliant, stop using this project immediately.**
@@ -48,7 +48,7 @@ It delegates self-contained subagent tasks to Gemini by invoking the **unmodifie
 - **Official model defaults & strict Carbon block**: Explicitly passes `--model gemini-helium-high` by default (matching upstream Antigravity's official `High` default for Helium; `neon`/`hydrogen` default to `medium` when effort is omitted). **Strictly blocks all Carbon models** (including `gemini-pro-orchestrator`) and non-Gemini third-party models.
 - **Zero-residue cleanup with deliverable harvesting**: Isolated temp dir, `--log-file`, and `--settings` per call. Harvests real deliverable files into `output_dir`, purges conversation DB subtrees via `agy conversations clean --yes <id>`, and removes `brain/<uuid>` and temp dirs on every exit path.
 - **Native Win32 kernel control (no orphans / no lock files)**: Uses `windows-sys` Job Objects (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) and named kernel semaphores (standard concurrency `2`; Nano Banana / media tasks strictly serialized at `1` + `8s` cooldown + intra-turn sequential prompt guardrail). Falls back to in-process Tokio synchronization on macOS/Linux.
-- **Three-tier timeouts & quota-safe errors**: Startup (`30s`), streaming idle (`180s` / `240s` media), and wall (`300s` / `420s` media). Never auto-retries `429`, quota exhaustion, or media stall errors.
+- **Three-tier timeouts & quota-safe errors**: Startup (`30s`), streaming idle (`180s` / `240s` media), and wall (`300s` / `420s` media). Never auto-retries `429`, quota exhaustion, or media stall errors. Parses `result.denied_actions` and `auto-denied` notices so empty responses caused by denied tool permissions surface as `PERMISSION_DENIED` instead of silent `SUCCESS`, while guiding `read_only` / `workspace_write` tasks to prefer built-in `search_web`.
 - **Built-in setup & diagnostic CLI**: `--install-opencode`, `--uninstall-opencode`, `--print-config`, `--doctor`.
 
 ---

@@ -275,11 +275,20 @@ Complete the task autonomously, be concise and accurate in your final answer, an
         sections.push(format!("## Caller Role / Constraints\n{hint}"));
     }
 
-    if permission_mode == PermissionMode::ReadOnly {
-        sections.push(
-            "## Mode Constraint\nThis task is READ-ONLY. Do not create, modify, or delete workspace files, and do not run destructive commands."
-                .to_string(),
-        );
+    match permission_mode {
+        PermissionMode::ReadOnly => {
+            sections.push(
+                "## Mode Constraint\nThis task is READ-ONLY in headless mode. Do NOT create, modify, or delete files, and do NOT call `run_command` (shell commands are auto-denied in headless read-only mode). For web lookups or real-time data, use the built-in `search_web` tool directly."
+                    .to_string(),
+            );
+        }
+        PermissionMode::WorkspaceWrite => {
+            sections.push(
+                "## Headless Tool Guidance\nFor web lookups or real-time data, prefer the built-in `search_web` tool directly instead of shelling out via `run_command` (which may require interactive approval in headless mode)."
+                    .to_string(),
+            );
+        }
+        PermissionMode::FullAuto => {}
     }
 
     if is_media {
@@ -319,6 +328,107 @@ Complete the task autonomously, be concise and accurate in your final answer, an
 
     sections.push(format!("## Task\n{}", task.trim()));
     sections.join("\n\n")
+}
+
+fn extract_denied_actions(res_obj: &Value) -> Vec<String> {
+    let Some(arr) = res_obj.get("denied_actions").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in arr {
+        let action = item.get("action").and_then(Value::as_str).unwrap_or("").trim();
+        let display = item
+            .get("display_name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let label = match (action.is_empty(), display.is_empty()) {
+            (false, false) if !action.eq_ignore_ascii_case(display) => {
+                format!("{action} ({display})")
+            }
+            (false, _) => action.to_string(),
+            (true, false) => display.to_string(),
+            (true, true) => continue,
+        };
+        if !out.contains(&label) {
+            out.push(label);
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_terminal_outcome(
+    raw_status: &str,
+    exit_code: Option<i32>,
+    raw_response: &str,
+    has_structured_output: bool,
+    raw_error: &str,
+    stderr_text: &str,
+    timed_out_kind: Option<&str>,
+    canceled: bool,
+    elapsed: f64,
+    media_seen: bool,
+    saw_media_tool: bool,
+    denied_actions: &[String],
+) -> (String, Option<String>, Option<String>) {
+    if let Some(kind) = timed_out_kind {
+        let code = classify_error(raw_status, raw_error, stderr_text, Some(kind), media_seen);
+        let note = if saw_media_tool || media_seen {
+            " Note: Nano Banana / media subagent was active and may have stalled."
+        } else {
+            ""
+        };
+        return (
+            "TIMEOUT".to_string(),
+            Some(code.to_string()),
+            Some(format!(
+                "Antigravity subagent timed out ({kind}) after {elapsed:.1}s.{note}"
+            )),
+        );
+    }
+
+    if canceled {
+        return (
+            "CANCELED".to_string(),
+            Some("CANCELED".to_string()),
+            Some("Invocation was canceled by caller.".to_string()),
+        );
+    }
+
+    if raw_status == "SUCCESS" && exit_code.unwrap_or(0) == 0 {
+        if raw_response.trim().is_empty() && !has_structured_output && !denied_actions.is_empty() {
+            return (
+                "ERROR".to_string(),
+                Some("PERMISSION_DENIED".to_string()),
+                Some(format!(
+                    "Antigravity produced no output because headless mode auto-denied required tool permission(s): {}. For web lookups, ask the subagent to use built-in `search_web` without shell commands; if shell/command execution is genuinely needed, retry with `permission_mode=\"full_auto\"`.",
+                    denied_actions.join(", ")
+                )),
+            );
+        }
+        return ("SUCCESS".to_string(), None, None);
+    }
+
+    let msg = if raw_error.is_empty() {
+        let trimmed = stderr_text.trim();
+        if trimmed.is_empty() {
+            format!(
+                "agy exited with returncode={exit_code:?}, status={}",
+                if raw_status.is_empty() {
+                    "UNKNOWN"
+                } else {
+                    raw_status
+                }
+            )
+        } else {
+            trimmed.to_string()
+        }
+    } else {
+        raw_error.to_string()
+    };
+    let code = classify_error(raw_status, &msg, stderr_text, None, media_seen);
+    ("ERROR".to_string(), Some(code.to_string()), Some(msg))
 }
 
 fn classify_error(
@@ -585,7 +695,7 @@ fn write_ephemeral_settings(
         PermissionMode::ReadOnly => {
             cfg["toolPermission"] = json!("request-review");
             cfg["permissions"] = json!({
-                "deny": ["write_file(*)", "edit_file(*)"]
+                "deny": ["write_file(*)", "edit_file(*)", "command(*)"]
             });
         }
         PermissionMode::WorkspaceWrite => {
@@ -876,7 +986,7 @@ async fn execute_single_attempt(
 
     match permission_mode {
         PermissionMode::ReadOnly => {
-            cmd.args(["--mode", "plan", "--sandbox"]);
+            cmd.arg("--sandbox");
         }
         PermissionMode::WorkspaceWrite => {
             cmd.args(["--mode", "auto"]);
@@ -962,7 +1072,11 @@ async fn execute_single_attempt(
             let trimmed = line.trim_end().to_string();
             if !trimmed.is_empty() {
                 let lower = trimmed.to_lowercase();
-                if lower.contains("soft-denied") || lower.contains("requires approval") {
+                if lower.contains("soft-denied")
+                    || lower.contains("auto-denied")
+                    || lower.contains("no output produced")
+                    || lower.contains("requires approval")
+                {
                     notices.push(trimmed.clone());
                 }
                 lines.push(trimmed);
@@ -1202,7 +1316,7 @@ async fn execute_single_attempt(
 
     drop(job);
 
-    let (mut stderr_lines, permission_notices) =
+    let (mut stderr_lines, mut permission_notices) =
         match tokio::time::timeout(Duration::from_secs(3), stderr_handle).await {
             Ok(Ok(pair)) => pair,
             _ => (Vec::new(), Vec::new()),
@@ -1266,49 +1380,31 @@ async fn execute_single_attempt(
         }
     }
 
-    let (final_status, err_code, err_msg) = if let Some(kind) = timed_out_kind {
-        let code = classify_error(&raw_status, &raw_error, &stderr_text, Some(kind), media_seen);
-        let note = if saw_media_tool || media_seen {
-            " Note: Nano Banana / media subagent was active and may have stalled."
-        } else {
-            ""
-        };
-        (
-            "TIMEOUT".to_string(),
-            Some(code.to_string()),
-            Some(format!(
-                "Antigravity subagent timed out ({kind}) after {elapsed:.1}s.{note}"
-            )),
-        )
-    } else if canceled {
-        (
-            "CANCELED".to_string(),
-            Some("CANCELED".to_string()),
-            Some("Invocation was canceled by caller.".to_string()),
-        )
-    } else if raw_status == "SUCCESS" && exit_code.unwrap_or(0) == 0 {
-        ("SUCCESS".to_string(), None, None)
-    } else {
-        let msg = if raw_error.is_empty() {
-            let trimmed = stderr_text.trim();
-            if trimmed.is_empty() {
-                format!(
-                    "agy exited with returncode={exit_code:?}, status={}",
-                    if raw_status.is_empty() {
-                        "UNKNOWN"
-                    } else {
-                        &raw_status
-                    }
-                )
-            } else {
-                trimmed.to_string()
-            }
-        } else {
-            raw_error.clone()
-        };
-        let code = classify_error(&raw_status, &msg, &stderr_text, None, media_seen);
-        ("ERROR".to_string(), Some(code.to_string()), Some(msg))
-    };
+    let denied_actions = terminal_result
+        .as_ref()
+        .map(extract_denied_actions)
+        .unwrap_or_default();
+    for action in &denied_actions {
+        let entry = format!("Headless mode auto-denied action: {action}");
+        if !permission_notices.iter().any(|n| n == &entry) {
+            permission_notices.push(entry);
+        }
+    }
+
+    let (final_status, err_code, err_msg) = evaluate_terminal_outcome(
+        &raw_status,
+        exit_code,
+        &raw_response,
+        structured_output.is_some(),
+        &raw_error,
+        &stderr_text,
+        timed_out_kind,
+        canceled,
+        elapsed,
+        media_seen,
+        saw_media_tool,
+        &denied_actions,
+    );
 
     // Guaranteed harvest + zero-residue cleanup on EVERY exit path.
     let (final_deliv, final_resp, verified, cleanup_notes) = cleanup_and_harvest(
@@ -1553,5 +1649,95 @@ mod tests {
         assert!(!dest.join("log.txt").exists());
         assert!(!dest.join("tmp.txt").exists());
         assert!(rewrites.contains_key(&poster.to_string_lossy().to_string()));
+    }
+
+    #[test]
+    fn extract_denied_actions_parses_entries() {
+        let res = json!({
+            "denied_actions": [
+                { "action": "command", "display_name": "Bash" },
+                { "action": "command", "display_name": "Bash" },
+                { "action": "write_file", "display_name": "write_file" },
+                { "action": "", "display_name": "CustomTool" }
+            ]
+        });
+        assert_eq!(
+            extract_denied_actions(&res),
+            vec!["command (Bash)", "write_file", "CustomTool"]
+        );
+    }
+
+    #[test]
+    fn empty_success_with_denied_actions_becomes_permission_denied() {
+        let denied = vec!["command (Bash)".to_string()];
+        let (st, code, msg) = evaluate_terminal_outcome(
+            "SUCCESS",
+            Some(0),
+            "   ",
+            false,
+            "",
+            "jetski: no output produced",
+            None,
+            false,
+            3.5,
+            false,
+            false,
+            &denied,
+        );
+        assert_eq!(st, "ERROR");
+        assert_eq!(code.as_deref(), Some("PERMISSION_DENIED"));
+        let text = msg.unwrap();
+        assert!(text.contains("command (Bash)"));
+        assert!(text.contains("search_web"));
+        assert!(text.contains("full_auto"));
+    }
+
+    #[test]
+    fn non_empty_success_with_denied_actions_stays_success() {
+        let denied = vec!["command (Bash)".to_string()];
+        let (st, code, msg) = evaluate_terminal_outcome(
+            "SUCCESS",
+            Some(0),
+            "Here is the answer via search_web.",
+            false,
+            "",
+            "",
+            None,
+            false,
+            5.0,
+            false,
+            false,
+            &denied,
+        );
+        assert_eq!(st, "SUCCESS");
+        assert!(code.is_none());
+        assert!(msg.is_none());
+    }
+
+    #[test]
+    fn read_only_and_workspace_write_prompts_guide_search_web() {
+        let ro = build_prompt(
+            "Check weather",
+            false,
+            None,
+            None,
+            None,
+            PermissionMode::ReadOnly,
+            None,
+        );
+        assert!(ro.contains("do NOT call `run_command`"));
+        assert!(ro.contains("search_web"));
+
+        let ww = build_prompt(
+            "Check weather",
+            false,
+            None,
+            None,
+            None,
+            PermissionMode::WorkspaceWrite,
+            None,
+        );
+        assert!(ww.contains("prefer the built-in `search_web`"));
+        assert!(ww.contains("run_command"));
     }
 }

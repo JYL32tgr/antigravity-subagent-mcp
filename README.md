@@ -25,8 +25,8 @@
 > **版本与政策时效性防御条款（Version & Policy Validity Notice）**
 >
 > 本项目的设计逻辑、CLI 调用参数与合规判断**仅针对开发及验证时点（2026 年 12 月）的特定软件版本与当时有效的官方政策**：
-> - Google Antigravity CLI：`v1.5.22`
-> - OpenCode：`v2.6.4`
+> - Google Antigravity CLI：`v1.5.22`–`v1.6.1`
+> - OpenCode：`v2.6.4`–`v2.6.5`
 > - 当时有效的《[Google Antigravity Additional Terms of Service](https://antigravity.google/terms/)》与[官方 FAQ](https://antigravity.google/docs/faq.md)
 >
 > Google 随时可能在不另行通知的情况下调整其服务条款（ToS）、使用政策、CLI 参数、模型名称、并发限制或配额计费规则。使用者在安装及每次使用前，有责任自行查阅并确认最新的 Google 官方条款与文档。**若未来软件版本演进或政策变更导致本项目的调用方式不再符合官方规定，请立即停止使用。**
@@ -50,7 +50,7 @@
 - **原生 Win32 内核控制（无孤儿进程 / 无磁盘锁文件）**：
   - 使用 `windows-sys` 绑定 **Win32 Job Object**（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`），宿主异常终止时内核自动回收 `agy.exe` 子进程树；
   - 使用 **Win32 命名内核信号量**跨多个 OpenCode 窗口限流（普通并发默认 `2`；Nano Banana / 生图任务严格**串行 `1` + 默认 `8s` 冷却**，并注入单轮防并行、禁循环重试指令）。非 Windows 自动使用 Tokio 进程内同步原语。
-- **三重超时与保护配额的错误分级**：启动超时（30s）、流式心跳空闲超时（普通 180s / 媒体 240s）、总墙钟超时（默认 300s / 媒体 420s）；遇到限流（429）、配额耗尽或媒体超时严格零重试。
+- **三重超时与保护配额的错误分级**：启动超时（30s）、流式心跳空闲超时（普通 180s / 媒体 240s）、总墙钟超时（默认 300s / 媒体 420s）；遇到限流（429）、配额耗尽或媒体超时严格零重试；自动解析 `result.denied_actions` 与 `auto-denied` 提示，将“权限被拒导致空输出”明确报错为 `PERMISSION_DENIED`（绝不伪装成空 `SUCCESS`），并在 `read_only` / `workspace_write` 模式下引导优先使用内置 `search_web`。
 - **内置一键配置与自检 CLI**：提供 `--install-opencode`、`--uninstall-opencode`、`--print-config`、`--doctor`。
 
 ---
@@ -198,6 +198,7 @@ antigravity-subagent-mcp --print-config generic
 
 - **`AUTH_REQUIRED`**：在终端手动运行一次 `agy`，完成官方登录认证后再重试。
 - **`POLICY_REJECTED`**：检查是否请求了被封禁的 Carbon / `gemini-pro-orchestrator` / 第三方模型，或 Prompt 是否误触发凭证提取/原始代理护栏。
+- **`PERMISSION_DENIED`（空响应并附 `denied_actions`）**：headless 模式下 `run_command` 等需交互审批的工具会被 `agy` 自动拒绝；联网检索请在任务中说明使用内置 `search_web` 而不执行命令，若确需执行 Shell 命令请显式传入 `permission_mode="full_auto"`。
 - **`MEDIA_SUBAGENT_STALLED` / `RATE_LIMITED` / `QUOTA_EXHAUSTED`**：本 MCP 故意不做自动重试以保护额度；请等待冷却/滚动窗口恢复后再手动调用。
 - **修改配置后未生效**：重启 OpenCode（或其后台 MCP 服务）以加载新二进制进程。
 
