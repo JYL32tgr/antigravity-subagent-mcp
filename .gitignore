@@ -1,0 +1,19 @@
+# Rust build output
+/target/
+
+# Binaries & temp artifacts
+*.exe
+*.dll
+*.so
+*.dylib
+*.log
+
+# Environment / secrets
+.env
+.env.*
+
+# OS / editor metadata
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

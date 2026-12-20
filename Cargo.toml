@@ -1,0 +1,42 @@
+[package]
+name = "antigravity-subagent-mcp"
+version = "0.2.0"
+edition = "2021"
+authors = ["Gemini"]
+license = "MIT"
+description = "100% AI-generated, compliant, on-demand, zero-residue Rust MCP server wrapping the unmodified official Google Antigravity CLI (agy -p) as a Gemini subagent."
+repository = "https://github.com/JYL32tgr/antigravity-subagent-mcp"
+readme = "README.md"
+keywords = ["mcp", "antigravity", "gemini", "opencode", "subagent"]
+categories = ["command-line-utilities", "development-tools"]
+
+[dependencies]
+dirs = "5"
+regex = "1"
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "macros",
+    "io-util",
+    "io-std",
+    "process",
+    "sync",
+    "time",
+    "fs",
+] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
