@@ -104,6 +104,12 @@ antigravity-subagent-mcp --doctor
 2. **`list_antigravity_models`**: Returns permitted Gemini models and effort tiers (optional `verify_live=true` cross-checks live `agy models` while filtering Carbon).
 3. **`check_antigravity_status`**: Read-only check returning binary path, version, `agy usage --json` quota snapshot, and concurrency slot metrics without creating a conversation.
 
+### Efficient Delegation & Token-Saving Tips
+
+- **Pick the lowest sufficient `effort` tier**: `low` for simple lookups, translation, formatting, and short Q&A; `medium` for web search synthesis, summarization, routine edits, and image prompts (default for `neon`/`hydrogen`); `high` for complex coding, debugging, and multi-source analysis (default for `helium`); `xhigh` only for hard algorithmic or root-cause reasoning.
+- **Pass disk files via `context_files`**: Reference exact file paths instead of pasting large file bodies into `task`; distill chat-only facts, decisions, and non-goals into `task` because the subagent has zero access to prior chat history.
+- **Match `permission_mode` to the task**: Use `read_only` for pure Q&A/web research, `workspace_write` for file edits/deliverables, and `full_auto` only when shell command or test execution is genuinely required.
+
 ### Environment Variables
 
 | Variable | Default | Description |

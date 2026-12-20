@@ -265,11 +265,16 @@ fn build_prompt(
     system_hint: Option<&str>,
 ) -> String {
     let mut sections: Vec<String> = Vec::new();
-    sections.push(
-        "You are running as a delegated, stateless Gemini subagent invoked via the official Antigravity CLI (`agy -p`). \
-Complete the task autonomously, be concise and accurate in your final answer, and list any files you created or modified."
-            .to_string(),
-    );
+    let mut intro = "You are a stateless Gemini subagent (`agy -p`). Execute directly and concisely:\n\
+- Trust the facts, constraints, and `context_files` provided below; do NOT scan unrelated directories or re-plan out-of-scope work.\n\
+- Output ONLY the requested answer or deliverable—no greetings, prompt restatement, or meta-filler."
+        .to_string();
+    if permission_mode != PermissionMode::ReadOnly {
+        intro.push_str(
+            "\n- If you create or modify files, list their paths briefly; if none were touched, omit file-change notes.",
+        );
+    }
+    sections.push(intro);
 
     if let Some(hint) = system_hint.map(str::trim).filter(|s| !s.is_empty()) {
         sections.push(format!("## Caller Role / Constraints\n{hint}"));
@@ -278,13 +283,13 @@ Complete the task autonomously, be concise and accurate in your final answer, an
     match permission_mode {
         PermissionMode::ReadOnly => {
             sections.push(
-                "## Mode Constraint\nThis task is READ-ONLY in headless mode. Do NOT create, modify, or delete files, and do NOT call `run_command` (shell commands are auto-denied in headless read-only mode). For web lookups or real-time data, use the built-in `search_web` tool directly."
+                "## Mode Constraint\nThis task is READ-ONLY in headless mode. Do NOT create, modify, or delete files, and do NOT call `run_command` (shell commands are auto-denied in headless read-only mode). Use built-in read-only tools for local files and built-in `search_web` for web/real-time lookups."
                     .to_string(),
             );
         }
         PermissionMode::WorkspaceWrite => {
             sections.push(
-                "## Headless Tool Guidance\nFor web lookups or real-time data, prefer the built-in `search_web` tool directly instead of shelling out via `run_command` (which may require interactive approval in headless mode)."
+                "## Headless Tool Guidance\nUse built-in file/search tools (`read_file`, `write_file`, `edit_file`, `search_web`) rather than `run_command`, which is auto-denied without interactive approval in headless `workspace_write` mode. If a tool is auto-denied, do NOT retry it—switch to permitted built-in tools or report the blocker."
                     .to_string(),
             );
         }
@@ -688,6 +693,7 @@ fn write_ephemeral_settings(
         "notifications": false,
         "showFeedbackSurvey": false,
         "showTips": false,
+        "statusLine": { "enabled": false },
         "enableTerminalSandbox": permission_mode == PermissionMode::ReadOnly,
     });
 
@@ -1727,6 +1733,8 @@ mod tests {
         );
         assert!(ro.contains("do NOT call `run_command`"));
         assert!(ro.contains("search_web"));
+        assert!(ro.contains("no greetings"));
+        assert!(!ro.contains("list their paths briefly"));
 
         let ww = build_prompt(
             "Check weather",
@@ -1737,7 +1745,21 @@ mod tests {
             PermissionMode::WorkspaceWrite,
             None,
         );
-        assert!(ww.contains("prefer the built-in `search_web`"));
+        assert!(ww.contains("built-in file/search tools"));
+        assert!(ww.contains("search_web"));
         assert!(ww.contains("run_command"));
+        assert!(ww.contains("list their paths briefly"));
+    }
+
+    #[test]
+    fn write_ephemeral_settings_disables_status_line() {
+        let td = tempfile::tempdir().unwrap();
+        let settings_path = td.path().join("settings.json");
+        write_ephemeral_settings(&settings_path, PermissionMode::ReadOnly, td.path(), None)
+            .unwrap();
+        let text = std::fs::read_to_string(&settings_path).unwrap();
+        let parsed: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed["statusLine"]["enabled"], json!(false));
+        assert_eq!(parsed["enableTerminalSandbox"], json!(true));
     }
 }

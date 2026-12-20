@@ -55,13 +55,13 @@ fn tool_definitions() -> Value {
         "tools": [
             {
                 "name": "delegate_to_antigravity",
-                "description": "Delegate a self-contained subagent task to the unmodified official Google Antigravity CLI (`agy -p`) in full compliance with Google Antigravity Terms of Service. Defaults to Gemini Helium (High). Strictly blocks Carbon models, serializes Nano Banana / media generation (concurrency=1 + cooldown), preserves deliverables, and purges all temporary conversations and brain state after every run.",
+                "description": "Delegate a self-contained task to a stateless Gemini subagent via official `agy -p` (zero chat history, zero residue; deliverables preserved; Carbon blocked). To minimize latency and thinking tokens: state exact goal, known facts, scope boundaries, and output format in `task`; pass existing files via `context_files` instead of pasting contents; match `effort` and `permission_mode` to task complexity.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "task": {
                             "type": "string",
-                            "description": "Complete, self-contained task description for the Gemini subagent."
+                            "description": "Self-contained brief (subagent sees NO prior chat). Include: (1) exact goal & deliverable/output format, (2) distilled facts/decisions already known & work NOT to repeat, (3) concrete scope/constraints. Reference disk files via `context_files`/`workspace_dir` rather than pasting large file bodies. For web data unless `permission_mode=\"full_auto\"`, ask for web search rather than shell/curl API calls."
                         },
                         "workspace_dir": {
                             "type": ["string", "null"],
@@ -74,7 +74,7 @@ fn tool_definitions() -> Value {
                         "context_files": {
                             "type": ["array", "null"],
                             "items": { "type": "string" },
-                            "description": "Optional list of file paths the subagent should read first."
+                            "description": "Exact file paths the subagent should read first via local I/O. Prefer passing paths here over pasting file contents into `task`."
                         },
                         "model": {
                             "type": ["string", "null"],
@@ -82,13 +82,13 @@ fn tool_definitions() -> Value {
                         },
                         "effort": {
                             "type": ["string", "null"],
-                            "description": "Optional thinking effort (`low`, `medium`, `high`, `xhigh`). Defaults to the model family's official default (`high` for `helium` -> `gemini-helium-high`; `medium` for `neon`/`hydrogen`)."
+                            "description": "Thinking effort (`low`, `medium`, `high`, `xhigh`). Choose the lowest tier that fits to save tokens/latency: `low` = simple lookup, translation, formatting, short Q&A; `medium` = web search synthesis, summarization, routine edits, image prompts (default for `neon`/`hydrogen`); `high` = complex coding, debugging, multi-source analysis (default for `helium`); `xhigh` = hard algorithmic/root-cause reasoning only."
                         },
                         "permission_mode": {
                             "type": "string",
                             "enum": ["read_only", "workspace_write", "full_auto"],
                             "default": "workspace_write",
-                            "description": "`read_only` (plan+sandbox, no edits), `workspace_write` (default, auto mode scoped to workspace/output dirs), or `full_auto` (`--dangerously-skip-permissions`)."
+                            "description": "`read_only` (sandboxed, file writes & shell commands denied — best for pure Q&A/web research), `workspace_write` (default; file edits allowed in workspace/output dirs, unapproved shell commands auto-denied in headless mode), or `full_auto` (`--dangerously-skip-permissions` — use ONLY when shell command/test execution is genuinely required)."
                         },
                         "expects_media": {
                             "type": ["boolean", "null"],
@@ -114,7 +114,7 @@ fn tool_definitions() -> Value {
             },
             {
                 "name": "list_antigravity_models",
-                "description": "List permitted Gemini models and thinking effort tiers (Carbon and non-Gemini models are blocked).",
+                "description": "Diagnostic only (do NOT call routinely before delegating). List permitted non-Carbon Gemini model slugs and effort tiers.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -128,7 +128,7 @@ fn tool_definitions() -> Value {
             },
             {
                 "name": "check_antigravity_status",
-                "description": "Check Antigravity CLI readiness, read-only quota summary (`agy usage --json`), and concurrency slot health without creating conversations.",
+                "description": "Diagnostic only (do NOT call routinely before delegating). Check Antigravity CLI readiness, read-only quota (`agy usage --json`), and concurrency slots.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {}
@@ -461,7 +461,7 @@ pub async fn run_stdio_server() -> Result<(), String> {
                             "title": "Google Antigravity Subagent (Compliant Zero-Residue)",
                             "version": env!("CARGO_PKG_VERSION")
                         },
-                        "instructions": "Use `delegate_to_antigravity` to offload self-contained research, coding, analysis, or image-generation subagent tasks to Gemini via the official Antigravity CLI. Do NOT request Carbon models or raw API proxying. Defaults to Gemini Helium (High). If a task generates images (Nano Banana / `image-generator`), set `expects_media=true` or describe it clearly so strict serial execution (`concurrency=1`) and cooldown pacing are applied."
+                        "instructions": "Offload self-contained research, analysis, coding, or image-generation subagent tasks to Gemini via the official Antigravity CLI (`delegate_to_antigravity`). Every run is stateless (zero access to your chat history) and zero-residue. Pass complete context and pick the lowest sufficient `effort`. Carbon models and raw API proxying are forbidden."
                     }
                 });
                 write_json(&out, &resp).await;

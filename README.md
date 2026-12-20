@@ -170,7 +170,7 @@ antigravity-subagent-mcp --print-config generic
 | `context_files` | `string[] \| null` | `null` | 提示子 Agent 优先读取的文件路径列表 |
 | `model` | `string \| null` | `"helium"` | 支持 `helium`、`neon`、`hydrogen`、`orchestrator-neon` 或非 Carbon Gemini slug；**禁止 Carbon 与非 Gemini 模型** |
 | `effort` | `string \| null` | `"high"`（Helium）/ `"medium"`（Neon、Hydrogen） | 思考强度：`low`、`medium`、`high`、`xhigh`（支持 `extra` 别名） |
-| `permission_mode` | `"read_only" \| "workspace_write" \| "full_auto"` | `"workspace_write"` | `read_only`（plan+sandbox 禁改文件）、`workspace_write`（默认 auto 模式限工作区/产物目录）、`full_auto`（`--dangerously-skip-permissions`） |
+| `permission_mode` | `"read_only" \| "workspace_write" \| "full_auto"` | `"workspace_write"` | `read_only`（沙箱禁写文件与 Shell 命令）、`workspace_write`（默认，限工作区/产物目录内编辑，未授权 Shell 命令自动拒绝）、`full_auto`（`--dangerously-skip-permissions`） |
 | `expects_media` | `boolean \| null` | `null` | 是否可能调用 Nano Banana / 生图；省略时自动启发式检测 |
 | `timeout_seconds` | `integer \| null` | `300`（媒体 `420`） | 墙钟总超时，范围 `30..900` |
 | `json_schema` | `object \| string \| null` | `null` | 约束子 Agent 返回结构化 JSON |
@@ -183,6 +183,12 @@ antigravity-subagent-mcp --print-config generic
 #### 3) `check_antigravity_status` — 环境与配额检查
 
 - 只读调用 `agy --version` 与 `agy usage --json`，返回 CLI 可用性、账户配额剩余比例及并发槽位状态，**不创建任何对话**。
+
+#### 高效委派与省 Token 建议
+
+- **按复杂度选择 `effort` 档位**：`low` 适合简单查证、翻译、格式化与简短问答；`medium` 适合网页检索汇总、摘要、常规修改与生图提示词（`neon`/`hydrogen` 默认）；`high` 留给复杂编码、排障与多源分析（`helium` 默认）；`xhigh` 仅用于高难度算法或根因推理。
+- **磁盘文件走 `context_files`**：已有文件请传精确路径，避免把大段原文粘贴进 `task`；对话中已确认的结论与排除项则浓缩写进 `task`（子 Agent 看不到主对话历史）。
+- **按需求匹配 `permission_mode`**：纯问答/联网检索用 `read_only`，读写代码或生成文件用 `workspace_write`，仅在确需执行 Shell 命令或测试时才显式传 `full_auto`。
 
 ### 3.4 环境变量
 
