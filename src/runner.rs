@@ -75,6 +75,7 @@ pub struct SubagentRequest {
     pub timeout_seconds: Option<i64>,
     pub json_schema: Option<Value>,
     pub system_hint: Option<String>,
+    pub raw_prompt: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -389,6 +390,17 @@ fn unique_dest_path(dest_dir: &Path, filename: &str) -> PathBuf {
     }
 }
 
+fn effective_raw_prompt(req_raw: Option<bool>) -> bool {
+    if let Some(v) = req_raw {
+        return v;
+    }
+    std::env::var("AGY_MCP_RAW_PROMPT")
+        .ok()
+        .map(|s| matches!(s.trim().to_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_prompt(
     task: &str,
     is_media: bool,
@@ -397,57 +409,16 @@ fn build_prompt(
     context_files: Option<&[String]>,
     permission_mode: PermissionMode,
     system_hint: Option<&str>,
+    raw_prompt: bool,
 ) -> String {
-    let mut sections: Vec<String> = Vec::new();
-    let mut intro = "You are a stateless Gemini subagent (`agy -p`). Execute directly and concisely:\n\
-- Trust the facts, constraints, and `context_files` provided below; do NOT scan unrelated directories or re-plan out-of-scope work.\n\
-- Output ONLY the requested answer or deliverable—no greetings, prompt restatement, or meta-filler."
-        .to_string();
-    if permission_mode != PermissionMode::ReadOnly {
-        intro.push_str(
-            "\n- If you create or modify files, list their paths briefly; if none were touched, omit file-change notes.",
-        );
-    }
-    sections.push(intro);
-
-    if let Some(hint) = system_hint.map(str::trim).filter(|s| !s.is_empty()) {
-        sections.push(format!("## Caller Role / Constraints\n{hint}"));
-    }
-
-    match permission_mode {
-        PermissionMode::ReadOnly => {
-            sections.push(
-                "## Mode Constraint\nThis task is READ-ONLY in headless mode. Do NOT create, modify, or delete files, and do NOT call `run_command` (shell commands are auto-denied in headless read-only mode). Use built-in read-only tools for local files and built-in `search_web` for web/real-time lookups."
-                    .to_string(),
-            );
-        }
-        PermissionMode::WorkspaceWrite => {
-            sections.push(
-                "## Headless Tool Guidance\nUse built-in file/search tools (`read_file`, `write_file`, `edit_file`, `search_web`) rather than `run_command`, which is auto-denied without interactive approval in headless `workspace_write` mode. If a tool is auto-denied, do NOT retry it—switch to permitted built-in tools or report the blocker."
-                    .to_string(),
-            );
-        }
-        PermissionMode::FullAuto => {}
-    }
-
-    if is_media {
-        sections.push(
-            "## Media / Nano Banana Concurrency & Quota Guardrail (MANDATORY)\n\
-- If you invoke `image-generator` (Nano Banana) or any other generative image/media subagent, you MUST call it **strictly one at a time sequentially** (never issue multiple parallel `invoke_subagent` calls for images in the same turn).\n\
-- Wait for one generation to fully finish before starting the next.\n\
-- Do NOT loop or automatically retry on rate limit (`429` / `RESOURCE_EXHAUSTED`), quota exhaustion, or stall/timeout errors. If media generation fails once, stop retrying and report the exact error clearly.\n\
-- Save final generated image deliverables directly to the requested `output_dir` (if provided) or report their exact saved paths."
-                .to_string(),
-        );
-    }
-
-    let mut env_lines = Vec::new();
+    let core_task = task.trim();
+    let mut path_lines = Vec::new();
     if let Some(ws) = workspace_dir {
-        env_lines.push(format!("- Workspace directory: `{}`", ws.display()));
+        path_lines.push(format!("- Workspace directory: `{}`", ws.display()));
     }
     if let Some(out) = output_dir {
-        env_lines.push(format!(
-            "- Output deliverables directory: `{}` (write generated artifacts/reports here)",
+        path_lines.push(format!(
+            "- Output directory for deliverables: `{}`",
             out.display()
         ));
     }
@@ -458,15 +429,51 @@ fn build_prompt(
                 .map(|f| format!("`{f}`"))
                 .collect::<Vec<_>>()
                 .join(", ");
-            env_lines.push(format!("- Context files to inspect first: {formatted}"));
+            path_lines.push(format!("- Reference files: {formatted}"));
         }
     }
-    if !env_lines.is_empty() {
-        sections.push(format!("## Environment & Paths\n{}", env_lines.join("\n")));
+
+    if raw_prompt {
+        if path_lines.is_empty() {
+            return core_task.to_string();
+        }
+        return format!("{core_task}\n\n{}", path_lines.join("\n"));
     }
 
-    sections.push(format!("## Task\n{}", task.trim()));
-    sections.join("\n\n")
+    let mut ctx_lines = Vec::new();
+    if let Some(hint) = system_hint.map(str::trim).filter(|s| !s.is_empty()) {
+        ctx_lines.push(format!("- Note: {hint}"));
+    }
+    ctx_lines.extend(path_lines);
+
+    match permission_mode {
+        PermissionMode::ReadOnly => {
+            ctx_lines.push(
+                "- Non-interactive read-only CLI session: file edits and shell commands (`run_command`) are disabled; use built-in read tools and `search_web` directly."
+                    .to_string(),
+            );
+        }
+        PermissionMode::WorkspaceWrite => {
+            ctx_lines.push(
+                "- Non-interactive CLI session: terminal approval prompts are unavailable, so prefer built-in tools (`read_file`, `write_file`, `edit_file`, `search_web`) over `run_command`; if an action is auto-denied, switch to permitted built-in tools rather than retrying it."
+                    .to_string(),
+            );
+        }
+        PermissionMode::FullAuto => {}
+    }
+
+    if is_media {
+        ctx_lines.push(
+            "- Media pacing note: invoke `image-generator` one request at a time sequentially without parallel calls or automatic retry loops on rate/quota/timeout errors, saving generated files to the output directory if specified."
+                .to_string(),
+        );
+    }
+
+    if ctx_lines.is_empty() {
+        core_task.to_string()
+    } else {
+        format!("{core_task}\n\n---\n[Session context]\n{}", ctx_lines.join("\n"))
+    }
 }
 
 fn extract_denied_actions(res_obj: &Value) -> Vec<String> {
@@ -1684,6 +1691,7 @@ pub async fn run_antigravity_subagent(
         req.context_files.as_deref(),
         req.permission_mode,
         req.system_hint.as_deref(),
+        effective_raw_prompt(req.raw_prompt),
     );
 
     let _slot = match limiter.acquire(is_media).await {
@@ -1905,11 +1913,14 @@ mod tests {
             None,
             PermissionMode::ReadOnly,
             None,
+            false,
         );
-        assert!(ro.contains("do NOT call `run_command`"));
+        assert!(ro.starts_with("Check weather"));
+        assert!(!ro.contains("You are"));
+        assert!(!ro.contains("Output ONLY"));
+        assert!(!ro.contains("MANDATORY"));
+        assert!(ro.contains("run_command"));
         assert!(ro.contains("search_web"));
-        assert!(ro.contains("no greetings"));
-        assert!(!ro.contains("list their paths briefly"));
 
         let ww = build_prompt(
             "Check weather",
@@ -1919,11 +1930,40 @@ mod tests {
             None,
             PermissionMode::WorkspaceWrite,
             None,
+            false,
         );
-        assert!(ww.contains("built-in file/search tools"));
+        assert!(ww.starts_with("Check weather"));
+        assert!(ww.contains("read_file"));
         assert!(ww.contains("search_web"));
         assert!(ww.contains("run_command"));
-        assert!(ww.contains("list their paths briefly"));
+    }
+
+    #[test]
+    fn raw_prompt_passes_task_verbatim() {
+        let exact = build_prompt(
+            "Exact sensitive text",
+            true,
+            None,
+            None,
+            None,
+            PermissionMode::ReadOnly,
+            Some("hint"),
+            true,
+        );
+        assert_eq!(exact, "Exact sensitive text");
+
+        let with_out = build_prompt(
+            "Exact sensitive text",
+            true,
+            None,
+            Some(Path::new("out_dir")),
+            None,
+            PermissionMode::WorkspaceWrite,
+            Some("hint"),
+            true,
+        );
+        assert!(with_out.starts_with("Exact sensitive text\n\n- Output directory for deliverables:"));
+        assert!(!with_out.contains("[Session context]"));
     }
 
     #[test]

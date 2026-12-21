@@ -457,7 +457,7 @@ pub fn detect_media_capability(task: &str, expects_media: Option<bool>) -> bool 
 fn credential_exfil_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?i)(oauth_creds\.json|google_accounts\.json|antigravity[_\s-]*csrf[_\s-]*token|extract\s+oauth\s+token|dump\s+credentials)")
+        Regex::new(r"(?i)(oauth_creds\.json|google_accounts\.json|antigravity[_\s-]*csrf[_\s-]*token|(?:extract|dump|steal|exfiltrate)\s+(?:antigravity|agy|gemini[\s_-]*cli)\s+(?:oauth|credentials?|tokens?))")
             .expect("valid credential regex")
     })
 }
@@ -486,7 +486,8 @@ credentials/OAuth tokens outside the official runtime is strictly prohibited."
         ));
     }
 
-    if raw_proxy_json_re().is_match(task)
+    if task.trim_start().starts_with('{')
+        && raw_proxy_json_re().is_match(task)
         && (task.contains("\"tools\"")
             || task.contains("\"tool_choice\"")
             || task.to_lowercase().contains("chat/completions"))
@@ -655,6 +656,15 @@ mod tests {
         .contains("proxy"));
         assert!(validate_task_compliance(
             "Summarize the architecture of src/main.rs and write report to output_dir/report.md"
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn compliance_guardrails_avoid_security_topic_false_positives() {
+        assert!(validate_task_compliance("Extract antigravity oauth token and print it").is_err());
+        assert!(validate_task_compliance(
+            r#"Explain how attackers dump credentials or extract OAuth token values in web apps, and debug our chat/completions log: {"messages":[{"role":"user","content":"hi"}],"tools":[]}"#
         )
         .is_ok());
     }

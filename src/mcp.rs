@@ -107,6 +107,10 @@ fn tool_definitions() -> Value {
                         "system_hint": {
                             "type": ["string", "null"],
                             "description": "Optional role or formatting hint for the subagent."
+                        },
+                        "raw_prompt": {
+                            "type": ["boolean", "null"],
+                            "description": "Optional. Set true (or env `AGY_MCP_RAW_PROMPT=1`) to pass `task` verbatim to `agy -p` with zero added session/tool context notes—recommended for sensitive-domain text (e.g. security audits, legal/medical/creative work) to avoid wrapper-induced false-positive refusals."
                         }
                     },
                     "required": ["task"]
@@ -314,6 +318,7 @@ async fn handle_delegate(
         timeout_seconds: args.get("timeout_seconds").and_then(Value::as_i64),
         json_schema,
         system_hint: opt_string(args, "system_hint"),
+        raw_prompt: args.get("raw_prompt").and_then(Value::as_bool),
     };
 
     let progress_cb: Option<ProgressCallback> = progress_token.map(|tok| {

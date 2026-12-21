@@ -176,6 +176,7 @@ antigravity-subagent-mcp --print-config generic
 | `timeout_seconds` | `integer \| null` | `300`（媒体 `420`） | 墙钟总超时，范围 `30..900` |
 | `json_schema` | `object \| string \| null` | `null` | 约束子 Agent 返回结构化 JSON |
 | `system_hint` | `string \| null` | `null` | 可选角色或格式约束提示 |
+| `raw_prompt` | `boolean \| null` | `false` | 设为 `true`（或设 `AGY_MCP_RAW_PROMPT=1`）时将 `task` 原文裸传给 `agy -p`，不附加任何会话/工具提示（仍保留并发限流与零残留清理） |
 
 #### 2) `list_antigravity_models` — 查询允许的 Gemini 模型
 
@@ -190,6 +191,7 @@ antigravity-subagent-mcp --print-config generic
 - **按复杂度选择 `effort` 档位**：`low` 适合简单查证、翻译、格式化与简短问答；`medium` 适合网页检索汇总、摘要、常规修改与生图提示词（`neon`/`hydrogen` 默认）；`high` 留给复杂编码、排障与多源分析（`helium` 默认）；`xhigh` 仅用于高难度算法或根因推理。
 - **磁盘文件走 `context_files`**：已有文件请传精确路径，避免把大段原文粘贴进 `task`；对话中已确认的结论与排除项则浓缩写进 `task`（子 Agent 看不到主对话历史）。
 - **按需求匹配 `permission_mode`**：纯问答/联网检索用 `read_only`，读写代码或生成文件用 `workspace_write`，仅在确需执行 Shell 命令或测试时才显式传 `full_auto`。
+- **避免外壳误拒**：默认模式将 `task` 原文置于首位，仅在末尾附中性、无角色伪装的会话环境说明；对于安全审计、法务/医学案例或特定创作等边缘敏感内容，可传 `raw_prompt=true`（或设 `AGY_MCP_RAW_PROMPT=1`）完全裸传 `task`。
 
 ### 3.4 环境变量
 
@@ -201,6 +203,7 @@ antigravity-subagent-mcp --print-config generic
 | `AGY_MCP_MEDIA_COOLDOWN_SEC` | `8` | 媒体/Nano Banana 串行任务间隔冷却秒数 |
 | `AGY_MCP_QUEUE_TIMEOUT_SEC` | `180` | 排队等待并发槽位的超时秒数 |
 | `AGY_MCP_MAX_INLINE_BYTES` | `32768` | 内联响应字节上限（`4096..262144`），超出后全文落盘并仅返回首尾摘要 |
+| `AGY_MCP_RAW_PROMPT` | `0` | 设为 `1` 时全局开启纯裸传模式，不给 `agy -p` 附加任何额外会话/工具说明 |
 
 ### 3.5 常见排障
 

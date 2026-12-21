@@ -101,7 +101,7 @@ antigravity-subagent-mcp --doctor
 
 ### Exposed MCP Tools
 
-1. **`delegate_to_antigravity`**: Delegates a self-contained task to `agy -p`. Supports `task`, `workspace_dir`, `output_dir`, `context_files`, `model` (default `"helium"`), `effort` (default `"high"` for Helium, `"medium"` for Neon/Hydrogen), `permission_mode` (`"read_only"` | `"workspace_write"` | `"full_auto"`), `expects_media`, `timeout_seconds` (`30..900`), `json_schema`, and `system_hint`.
+1. **`delegate_to_antigravity`**: Delegates a self-contained task to `agy -p`. Supports `task`, `workspace_dir`, `output_dir`, `context_files`, `model` (default `"helium"`), `effort` (default `"high"` for Helium, `"medium"` for Neon/Hydrogen), `permission_mode` (`"read_only"` | `"workspace_write"` | `"full_auto"`), `expects_media`, `timeout_seconds` (`30..900`), `json_schema`, `system_hint`, and `raw_prompt`.
 2. **`list_antigravity_models`**: Returns permitted Gemini models and effort tiers (optional `verify_live=true` cross-checks live `agy models` while filtering Carbon).
 3. **`check_antigravity_status`**: Read-only check returning binary path, version, `agy usage --json` quota snapshot, and concurrency slot metrics without creating a conversation.
 
@@ -110,6 +110,7 @@ antigravity-subagent-mcp --doctor
 - **Pick the lowest sufficient `effort` tier**: `low` for simple lookups, translation, formatting, and short Q&A; `medium` for web search synthesis, summarization, routine edits, and image prompts (default for `neon`/`hydrogen`); `high` for complex coding, debugging, and multi-source analysis (default for `helium`); `xhigh` only for hard algorithmic or root-cause reasoning.
 - **Pass disk files via `context_files`**: Reference exact file paths instead of pasting large file bodies into `task`; distill chat-only facts, decisions, and non-goals into `task` because the subagent has zero access to prior chat history.
 - **Match `permission_mode` to the task**: Use `read_only` for pure Q&A/web research, `workspace_write` for file edits/deliverables, and `full_auto` only when shell command or test execution is genuinely required.
+- **Avoid wrapper-induced false refusals**: Prompts place `task` first with neutral, zero-persona session metadata in a footer. For sensitive-domain work (security audits, legal/medical/creative text), pass `raw_prompt=true` (or set `AGY_MCP_RAW_PROMPT=1`) for verbatim passthrough with zero added text (concurrency limits and zero-residue cleanup remain active).
 
 ### Environment Variables
 
@@ -121,6 +122,7 @@ antigravity-subagent-mcp --doctor
 | `AGY_MCP_MEDIA_COOLDOWN_SEC` | `8` | Post-run cooldown between Nano Banana / media tasks |
 | `AGY_MCP_QUEUE_TIMEOUT_SEC` | `180` | Queue wait timeout for concurrency slots |
 | `AGY_MCP_MAX_INLINE_BYTES` | `32768` | Inline response cap (`4096..262144` bytes); larger outputs spill full text to a file |
+| `AGY_MCP_RAW_PROMPT` | `0` | Set `1` to pass `task` verbatim to `agy -p` with zero added session/tool notes |
 
 ---
 
