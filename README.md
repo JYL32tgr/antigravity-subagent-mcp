@@ -26,7 +26,7 @@
 >
 > 本项目的设计逻辑、CLI 调用参数与合规判断**仅针对开发及验证时点（2026 年 12 月）的特定软件版本与当时有效的官方政策**：
 > - Google Antigravity CLI：`v1.5.22`–`v1.6.1`
-> - OpenCode：`v2.6.4`–`v2.6.5`
+> - OpenCode：`v2.6.4`–`v2.6.6`
 > - 当时有效的《[Google Antigravity Additional Terms of Service](https://antigravity.google/terms/)》与[官方 FAQ](https://antigravity.google/docs/faq.md)
 >
 > Google 随时可能在不另行通知的情况下调整其服务条款（ToS）、使用政策、CLI 参数、模型名称、并发限制或配额计费规则。使用者在安装及每次使用前，有责任自行查阅并确认最新的 Google 官方条款与文档。**若未来软件版本演进或政策变更导致本项目的调用方式不再符合官方规定，请立即停止使用。**
@@ -51,6 +51,7 @@
   - 使用 `windows-sys` 绑定 **Win32 Job Object**（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`），宿主异常终止时内核自动回收 `agy.exe` 子进程树；
   - 使用 **Win32 命名内核信号量**跨多个 OpenCode 窗口限流（普通并发默认 `2`；Nano Banana / 生图任务严格**串行 `1` + 默认 `8s` 冷却**，并注入单轮防并行、禁循环重试指令）。非 Windows 自动使用 Tokio 进程内同步原语。
 - **三重超时与保护配额的错误分级**：启动超时（30s）、流式心跳空闲超时（普通 180s / 媒体 240s）、总墙钟超时（默认 300s / 媒体 420s）；遇到限流（429）、配额耗尽或媒体超时严格零重试；自动解析 `result.denied_actions` 与 `auto-denied` 提示，将“权限被拒导致空输出”明确报错为 `PERMISSION_DENIED`（绝不伪装成空 `SUCCESS`），并在 `read_only` / `workspace_write` 模式下引导优先使用内置 `search_web`。
+- **断点快照、超长输出防爆与无锁热升级**：超时/中断时保留已执行的步骤轨迹与流式半成品输出（`## Partial Progress Snapshot`），同时仍 100% 清空 CLI 会话；超过 `32 KB`（可配 `AGY_MCP_MAX_INLINE_BYTES`）的响应自动落盘为 `subagent_full_response.md` 并仅内联首尾摘要以保护主上下文；Windows 安装脚本支持运行中重命名热替换与自动 `opencode reload`，并兼容 `none`/`max` 档位别名（映射至 `low`/`xhigh`）。
 - **内置一键配置与自检 CLI**：提供 `--install-opencode`、`--uninstall-opencode`、`--print-config`、`--doctor`。
 
 ---
@@ -169,7 +170,7 @@ antigravity-subagent-mcp --print-config generic
 | `output_dir` | `string \| null` | `null` | 交付产物目录（报告、代码、生成图片会保留在此处） |
 | `context_files` | `string[] \| null` | `null` | 提示子 Agent 优先读取的文件路径列表 |
 | `model` | `string \| null` | `"helium"` | 支持 `helium`、`neon`、`hydrogen`、`orchestrator-neon` 或非 Carbon Gemini slug；**禁止 Carbon 与非 Gemini 模型** |
-| `effort` | `string \| null` | `"high"`（Helium）/ `"medium"`（Neon、Hydrogen） | 思考强度：`low`、`medium`、`high`、`xhigh`（支持 `extra` 别名） |
+| `effort` | `string \| null` | `"high"`（Helium）/ `"medium"`（Neon、Hydrogen） | 思考强度：`low`、`medium`、`high`、`xhigh`（支持 `none`/`min`→`low`、`extra`/`max`→`xhigh` 别名） |
 | `permission_mode` | `"read_only" \| "workspace_write" \| "full_auto"` | `"workspace_write"` | `read_only`（沙箱禁写文件与 Shell 命令）、`workspace_write`（默认，限工作区/产物目录内编辑，未授权 Shell 命令自动拒绝）、`full_auto`（`--dangerously-skip-permissions`） |
 | `expects_media` | `boolean \| null` | `null` | 是否可能调用 Nano Banana / 生图；省略时自动启发式检测 |
 | `timeout_seconds` | `integer \| null` | `300`（媒体 `420`） | 墙钟总超时，范围 `30..900` |
@@ -199,6 +200,7 @@ antigravity-subagent-mcp --print-config generic
 | `AGY_MCP_MAX_CONCURRENCY` | `2` | 普通任务跨进程最大并发（硬限制 `1..3`） |
 | `AGY_MCP_MEDIA_COOLDOWN_SEC` | `8` | 媒体/Nano Banana 串行任务间隔冷却秒数 |
 | `AGY_MCP_QUEUE_TIMEOUT_SEC` | `180` | 排队等待并发槽位的超时秒数 |
+| `AGY_MCP_MAX_INLINE_BYTES` | `32768` | 内联响应字节上限（`4096..262144`），超出后全文落盘并仅返回首尾摘要 |
 
 ### 3.5 常见排障
 

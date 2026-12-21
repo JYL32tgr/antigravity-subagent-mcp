@@ -51,10 +51,22 @@ try {
     }
     Write-Host "[OK] SHA256 checksum verified." -ForegroundColor Green
 
-    # 4. Install single binary
+    # 4. Install single binary (supports lock-free hot-swap on Windows if running)
     New-Item -ItemType Directory -Path $installDir -Force | Out-Null
-    Move-Item -Path $tmpExe -Destination $destExe -Force
-    Write-Host "[OK] Installed binary to: $destExe" -ForegroundColor Green
+    Remove-Item -Path (Join-Path $installDir "antigravity-subagent-mcp.old*.exe") -Force -ErrorAction SilentlyContinue
+    try {
+        Move-Item -Path $tmpExe -Destination $destExe -Force
+        Write-Host "[OK] Installed binary to: $destExe" -ForegroundColor Green
+    } catch {
+        if (Test-Path $destExe) {
+            $oldExe = Join-Path $installDir ("antigravity-subagent-mcp.old." + [Guid]::NewGuid().ToString("N").Substring(0, 6) + ".exe")
+            Move-Item -Path $destExe -Destination $oldExe -Force
+            Move-Item -Path $tmpExe -Destination $destExe -Force
+            Write-Host "[OK] Hot-swapped running binary (previous process moved to $(Split-Path $oldExe -Leaf))." -ForegroundColor Green
+        } else {
+            throw
+        }
+    }
 } finally {
     Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
 }
@@ -80,6 +92,30 @@ if ($env:AGY_MCP_SKIP_OPENCODE -ne "1") {
     if ($LASTEXITCODE -ne 0) {
         throw "Failed to configure OpenCode."
     }
+
+    # Reload running OpenCode MCP connection if active (non-fatal)
+    $ocRunning = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match "^opencode" }
+    if ($ocRunning) {
+        $ocCmd = $null
+        if (Get-Command opencode-cli -ErrorAction SilentlyContinue) {
+            $ocCmd = (Get-Command opencode-cli).Source
+        } elseif (Get-Command opencode -ErrorAction SilentlyContinue) {
+            $ocCmd = (Get-Command opencode).Source
+        } else {
+            $fallbackOc = Join-Path $env:LOCALAPPDATA "Programs\ai.opencode.desktop\opencode-cli.exe"
+            if (Test-Path $fallbackOc) { $ocCmd = $fallbackOc }
+        }
+        if ($ocCmd) {
+            try {
+                & $ocCmd reload | Out-Null
+                if ($LASTEXITCODE -eq 0) {
+                    Write-Host "[OK] Reloaded running OpenCode MCP connection." -ForegroundColor Green
+                }
+            } catch {
+                # Non-fatal; user can reload or restart OpenCode manually
+            }
+        }
+    }
 } else {
     Write-Host "[SKIP] AGY_MCP_SKIP_OPENCODE=1 set; skipping OpenCode configuration." -ForegroundColor Yellow
 }
@@ -92,6 +128,7 @@ if ($env:AGY_MCP_OPENCODE_CONFIG) {
     $doctorArgs += @("--opencode-config", $env:AGY_MCP_OPENCODE_CONFIG)
 }
 & $destExe @doctorArgs
+Remove-Item -Path (Join-Path $installDir "antigravity-subagent-mcp.old*.exe") -Force -ErrorAction SilentlyContinue
 
 Write-Host ""
 Write-Host "Done! Restart OpenCode (if running) to load 'antigravity-subagent'." -ForegroundColor Green

@@ -26,8 +26,30 @@ OPTIONS:\n\
     );
 }
 
+/// Best-effort cleanup of previous Windows hot-swapped binaries (`antigravity-subagent-mcp.old*.exe`).
+/// Must stay completely silent so stdio JSON-RPC output is never polluted.
+fn cleanup_old_binaries() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(dir) = exe.parent() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let lower = name.to_string_lossy().to_lowercase();
+        if lower.starts_with("antigravity-subagent-mcp.old") && lower.ends_with(".exe") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() {
+    cleanup_old_binaries();
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     // Fast path for MCP hosts invoking with no args (or --stdio): keep stdout pure JSON-RPC.

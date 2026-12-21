@@ -89,6 +89,9 @@ if [ "${AGY_MCP_SKIP_OPENCODE:-0}" != "1" ]; then
   fi
   echo "[..] Configuring OpenCode MCP entry..."
   "$DEST_BIN" "${SETUP_ARGS[@]}"
+  if command -v opencode >/dev/null 2>&1 && pgrep -f "opencode" >/dev/null 2>&1; then
+    opencode reload >/dev/null 2>&1 && echo "[OK] Reloaded running OpenCode MCP connection." || true
+  fi
 else
   echo "[SKIP] AGY_MCP_SKIP_OPENCODE=1 set; skipping OpenCode configuration."
 fi

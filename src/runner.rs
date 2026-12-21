@@ -7,7 +7,7 @@ use crate::policy::{
 };
 use regex::Regex;
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, OnceLock};
@@ -32,6 +32,10 @@ const DEFAULT_WALL_TIMEOUT_SEC: u64 = 300;
 const DEFAULT_MEDIA_WALL_TIMEOUT_SEC: u64 = 420;
 const MIN_WALL_TIMEOUT_SEC: u64 = 30;
 const MAX_WALL_TIMEOUT_SEC: u64 = 900;
+const DEFAULT_MAX_INLINE_RESPONSE_BYTES: usize = 32 * 1024;
+const MIN_MAX_INLINE_RESPONSE_BYTES: usize = 4 * 1024;
+const MAX_MAX_INLINE_RESPONSE_BYTES: usize = 256 * 1024;
+const MAX_PROGRESS_TRAIL_ITEMS: usize = 12;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -90,9 +94,139 @@ pub struct SubagentRunResult {
     pub media_subagent_invoked: bool,
     pub tool_calls_count: usize,
     pub subagent_calls_count: usize,
+    pub progress_steps: Vec<String>,
     pub zero_residue_verified: bool,
     pub cleanup_notes: Vec<String>,
     pub attempts: u32,
+}
+
+#[derive(Default)]
+struct StepTrailRecorder {
+    completed: VecDeque<(String, usize)>,
+    active: Option<String>,
+}
+
+impl StepTrailRecorder {
+    fn set_active(&mut self, label: String) {
+        self.active = Some(label);
+    }
+
+    fn record_done(&mut self, label: String) {
+        if self.active.as_deref() == Some(label.as_str()) {
+            self.active = None;
+        }
+        if let Some((last_label, count)) = self.completed.back_mut() {
+            if *last_label == label {
+                *count += 1;
+                return;
+            }
+        }
+        if self.completed.len() >= MAX_PROGRESS_TRAIL_ITEMS {
+            self.completed.pop_front();
+        }
+        self.completed.push_back((label, 1));
+    }
+
+    fn finish(self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .completed
+            .into_iter()
+            .map(|(label, count)| {
+                if count == 1 {
+                    format!("{label} (DONE)")
+                } else {
+                    format!("{label} (DONE x{count})")
+                }
+            })
+            .collect();
+        if let Some(act) = self.active {
+            out.push(format!("{act} (ACTIVE at stop)"));
+        }
+        out
+    }
+}
+
+fn max_inline_response_bytes() -> usize {
+    std::env::var("AGY_MCP_MAX_INLINE_BYTES")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .map(|n| n.clamp(MIN_MAX_INLINE_RESPONSE_BYTES, MAX_MAX_INLINE_RESPONSE_BYTES))
+        .unwrap_or(DEFAULT_MAX_INLINE_RESPONSE_BYTES)
+}
+
+fn prev_char_boundary(s: &str, mut idx: usize) -> usize {
+    if idx > s.len() {
+        idx = s.len();
+    }
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+fn next_char_boundary(s: &str, mut idx: usize) -> usize {
+    if idx > s.len() {
+        idx = s.len();
+    }
+    while idx < s.len() && !s.is_char_boundary(idx) {
+        idx += 1;
+    }
+    idx
+}
+
+fn choose_spill_dest(
+    permission_mode: PermissionMode,
+    workspace_dir: Option<&Path>,
+    output_dir: Option<&Path>,
+) -> PathBuf {
+    if let Some(out) = output_dir {
+        return out.to_path_buf();
+    }
+    if permission_mode != PermissionMode::ReadOnly {
+        if let Some(ws) = workspace_dir {
+            return ws.join("antigravity_outputs");
+        }
+    }
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".gemini")
+        .join("antigravity")
+        .join("scratch")
+        .join("antigravity-deliverables")
+        .join(ts.to_string())
+}
+
+fn maybe_spill_large_response(
+    text: &str,
+    max_bytes: usize,
+    dest_dir: &Path,
+) -> Option<(String, String)> {
+    if text.len() <= max_bytes {
+        return None;
+    }
+    if std::fs::create_dir_all(dest_dir).is_err() {
+        return None;
+    }
+    let target = unique_dest_path(dest_dir, "subagent_full_response.md");
+    if std::fs::write(&target, text.as_bytes()).is_err() {
+        return None;
+    }
+    let saved_path = normalize_display_path(&target);
+    let head_budget = (max_bytes * 2) / 3;
+    let tail_budget = max_bytes / 4;
+    let head_end = prev_char_boundary(text, head_budget);
+    let tail_start = next_char_boundary(text, text.len().saturating_sub(tail_budget));
+    let head = text[..head_end].trim_end();
+    let tail = text[tail_start..].trim_start();
+    let truncated = format!(
+        "{head}\n\n> **[Output Truncated — {} bytes total]** Full response saved to `{saved_path}`. Read that file directly if you need the omitted middle section.\n\n{tail}",
+        text.len()
+    );
+    Some((truncated, saved_path))
 }
 
 #[derive(Debug)]
@@ -765,6 +899,7 @@ async fn cleanup_and_harvest(
     main_conv_id: Option<&str>,
     ephemeral_dir: &Path,
     ephemeral_workspace: &Path,
+    permission_mode: PermissionMode,
     workspace_dir: Option<&Path>,
     output_dir: Option<&Path>,
     response_text: &str,
@@ -851,6 +986,20 @@ async fn cleanup_and_harvest(
     for (old_p, new_p) in &rewrites {
         if updated_response.contains(old_p.as_str()) {
             updated_response = updated_response.replace(old_p.as_str(), new_p.as_str());
+        }
+    }
+
+    let spill_dest = choose_spill_dest(permission_mode, workspace_dir, output_dir);
+    if let Some((truncated, saved_path)) =
+        maybe_spill_large_response(&updated_response, max_inline_response_bytes(), &spill_dest)
+    {
+        updated_response = truncated;
+        let norm = normalize_display_path(Path::new(&saved_path));
+        if seen_deliv.insert(norm) {
+            if let Some(name) = Path::new(&saved_path).file_name().and_then(|n| n.to_str()) {
+                existing_names.insert(name.to_string());
+            }
+            deliverables.push(saved_path);
         }
     }
 
@@ -953,6 +1102,7 @@ async fn execute_single_attempt(
                     media_subagent_invoked: false,
                     tool_calls_count: 0,
                     subagent_calls_count: 0,
+                    progress_steps: Vec::new(),
                     zero_residue_verified: true,
                     cleanup_notes: Vec::new(),
                     attempts: 1,
@@ -1054,6 +1204,7 @@ async fn execute_single_attempt(
                     media_subagent_invoked: false,
                     tool_calls_count: 0,
                     subagent_calls_count: 0,
+                    progress_steps: Vec::new(),
                     zero_residue_verified: true,
                     cleanup_notes: Vec::new(),
                     attempts: 1,
@@ -1099,6 +1250,7 @@ async fn execute_single_attempt(
     let mut extra_stderr_lines: Vec<String> = Vec::new();
     let mut tool_calls_count = 0usize;
     let mut subagent_calls_count = 0usize;
+    let mut step_trail = StepTrailRecorder::default();
     let mut media_seen = is_media;
     let mut saw_media_tool = false;
     let mut saw_tool_or_subagent = false;
@@ -1231,6 +1383,14 @@ async fn execute_single_attempt(
                         if state == "DONE" {
                             tool_calls_count += 1;
                         }
+                        if !tool_name.is_empty() {
+                            let label = format!("tool: {tool_name}");
+                            if state == "DONE" {
+                                step_trail.record_done(label);
+                            } else if !state.is_empty() {
+                                step_trail.set_active(label);
+                            }
+                        }
                         let lower_tn = tool_name.to_lowercase();
                         if MEDIA_SUBAGENT_KEYWORDS.iter().any(|k| lower_tn.contains(k)) {
                             media_seen = true;
@@ -1276,6 +1436,18 @@ async fn execute_single_attempt(
                             }
                             if state == "DONE" {
                                 subagent_calls_count += 1;
+                            }
+                            if !stname.is_empty() {
+                                let label = if srole.is_empty() {
+                                    format!("subagent: {stname}")
+                                } else {
+                                    format!("subagent: {stname} ({srole})")
+                                };
+                                if state == "DONE" {
+                                    step_trail.record_done(label);
+                                } else if !state.is_empty() {
+                                    step_trail.set_active(label);
+                                }
                             }
                             if let Some(cb) = progress_cb {
                                 if !stname.is_empty() {
@@ -1420,6 +1592,7 @@ async fn execute_single_attempt(
         main_conv_id.as_deref(),
         &ephemeral_dir,
         &ephemeral_workspace,
+        permission_mode,
         workspace_dir,
         output_dir,
         &raw_response,
@@ -1444,6 +1617,7 @@ async fn execute_single_attempt(
             media_subagent_invoked: saw_media_tool,
             tool_calls_count,
             subagent_calls_count,
+            progress_steps: step_trail.finish(),
             zero_residue_verified: verified,
             cleanup_notes,
             attempts: 1,
@@ -1531,6 +1705,7 @@ pub async fn run_antigravity_subagent(
                 media_subagent_invoked: false,
                 tool_calls_count: 0,
                 subagent_calls_count: 0,
+                progress_steps: Vec::new(),
                 zero_residue_verified: true,
                 cleanup_notes: Vec::new(),
                 attempts: 0,
@@ -1761,5 +1936,54 @@ mod tests {
         let parsed: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(parsed["statusLine"]["enabled"], json!(false));
         assert_eq!(parsed["enableTerminalSandbox"], json!(true));
+    }
+
+    #[test]
+    fn step_trail_recorder_collapses_and_bounds() {
+        let mut trail = StepTrailRecorder::default();
+        for _ in 0..3 {
+            trail.set_active("tool: search_web".to_string());
+            trail.record_done("tool: search_web".to_string());
+        }
+        for i in 0..14 {
+            trail.record_done(format!("tool: step_{i}"));
+        }
+        trail.set_active("tool: final_active".to_string());
+        let out = trail.finish();
+        assert_eq!(out.len(), MAX_PROGRESS_TRAIL_ITEMS + 1);
+        assert_eq!(out.last().unwrap(), "tool: final_active (ACTIVE at stop)");
+        assert!(out.contains(&"tool: step_13 (DONE)".to_string()));
+        assert!(!out.iter().any(|s| s.contains("search_web")));
+
+        let mut collapse = StepTrailRecorder::default();
+        for _ in 0..3 {
+            collapse.record_done("tool: search_web".to_string());
+        }
+        assert_eq!(collapse.finish(), vec!["tool: search_web (DONE x3)"]);
+    }
+
+    #[test]
+    fn large_response_spills_safely_and_respects_read_only() {
+        let td = tempfile::tempdir().unwrap();
+        let out_dir = td.path().join("out");
+        let unit = "万象天气分析结果段落，用于测试 UTF-8 多字节截断安全。\n";
+        let full = unit.repeat(700);
+        assert!(full.len() > 40_000);
+
+        let max_bytes = 32 * 1024;
+        let (preview, saved_path) =
+            maybe_spill_large_response(&full, max_bytes, &out_dir).expect("should spill");
+        assert!(preview.len() < max_bytes);
+        assert!(preview.contains(&saved_path));
+        assert!(preview.contains("Output Truncated"));
+        assert_eq!(std::fs::read_to_string(&saved_path).unwrap(), full);
+
+        assert!(maybe_spill_large_response("short text", max_bytes, &out_dir).is_none());
+
+        let ws = td.path().join("readonly_ws");
+        let ro_dest = choose_spill_dest(PermissionMode::ReadOnly, Some(&ws), None);
+        assert!(!ro_dest.starts_with(&ws));
+        let ww_dest = choose_spill_dest(PermissionMode::WorkspaceWrite, Some(&ws), None);
+        assert_eq!(ww_dest, ws.join("antigravity_outputs"));
     }
 }

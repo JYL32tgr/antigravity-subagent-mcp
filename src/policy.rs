@@ -150,13 +150,15 @@ fn normalize_effort(effort: Option<&str>) -> Result<Option<String>, PolicyError>
         return Ok(None);
     }
     let mapped = match cleaned.as_str() {
-        "low" | "l" => "low",
+        "none" | "min" | "minimal" | "low" | "l" => "low",
         "medium" | "med" | "m" => "medium",
         "high" | "h" => "high",
-        "xhigh" | "extra" | "extra-high" | "extra_high" | "extra high" => "xhigh",
+        "xhigh" | "extra" | "extra-high" | "extra_high" | "extra high" | "max" | "maximum" => {
+            "xhigh"
+        }
         _ => {
             return Err(PolicyError::Model(format!(
-                "Unsupported thinking effort {raw:?}. Allowed values: low, medium, high, xhigh (or extra)."
+                "Unsupported thinking effort {raw:?}. Allowed values: low, medium, high, xhigh (aliases: none/min -> low, extra/max -> xhigh)."
             )));
         }
     };
@@ -538,6 +540,8 @@ mod tests {
     #[test]
     fn allowed_custom_models() {
         let cases = [
+            (Some("helium"), Some("none"), "gemini-helium-low"),
+            (Some("helium"), Some("max"), "gemini-helium-xhigh"),
             (Some("helium"), Some("low"), "gemini-helium-low"),
             (Some("helium"), Some("high"), "gemini-helium-high"),
             (Some("helium"), Some("xhigh"), "gemini-helium-xhigh"),

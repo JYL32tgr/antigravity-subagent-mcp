@@ -26,7 +26,7 @@
 >
 > The design, CLI flags, and compliance reasoning in this repository apply **only to the versions and Google policies verified at the time of authoring (December 2026)**:
 > - Google Antigravity CLI: `v1.5.22`–`v1.6.1`
-> - OpenCode: `v2.6.4`–`v2.6.5`
+> - OpenCode: `v2.6.4`–`v2.6.6`
 > - [Google Antigravity Additional Terms of Service](https://antigravity.google/terms/) and [Official FAQ](https://antigravity.google/docs/faq.md) as of December 2026
 >
 > Google may change its Terms of Service, usage policies, CLI flags, model names, concurrency limits, or quota rules at any time without notice. Users are responsible for reviewing the latest official terms and documentation before use. **If future changes render this invocation pattern non-compliant, stop using this project immediately.**
@@ -49,6 +49,7 @@ It delegates self-contained subagent tasks to Gemini by invoking the **unmodifie
 - **Zero-residue cleanup with deliverable harvesting**: Isolated temp dir, `--log-file`, and `--settings` per call. Harvests real deliverable files into `output_dir`, purges conversation DB subtrees via `agy conversations clean --yes <id>`, and removes `brain/<uuid>` and temp dirs on every exit path.
 - **Native Win32 kernel control (no orphans / no lock files)**: Uses `windows-sys` Job Objects (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) and named kernel semaphores (standard concurrency `2`; Nano Banana / media tasks strictly serialized at `1` + `8s` cooldown + intra-turn sequential prompt guardrail). Falls back to in-process Tokio synchronization on macOS/Linux.
 - **Three-tier timeouts & quota-safe errors**: Startup (`30s`), streaming idle (`180s` / `240s` media), and wall (`300s` / `420s` media). Never auto-retries `429`, quota exhaustion, or media stall errors. Parses `result.denied_actions` and `auto-denied` notices so empty responses caused by denied tool permissions surface as `PERMISSION_DENIED` instead of silent `SUCCESS`, while guiding `read_only` / `workspace_write` tasks to prefer built-in `search_web`.
+- **Partial progress snapshots, output spill guard & lock-free hot upgrade**: On timeout or interruption, returns a bounded step trail and streamed partial output (`## Partial Progress Snapshot`) while still performing 100% zero-residue cleanup. Responses larger than `32 KB` (`AGY_MCP_MAX_INLINE_BYTES`) automatically spill full text to `subagent_full_response.md` and return a head/tail preview to protect caller context. Windows `install.ps1` supports lock-free rename hot-swap plus automatic `opencode reload`, and effort parsing accepts `none`/`max` aliases (`low`/`xhigh`).
 - **Built-in setup & diagnostic CLI**: `--install-opencode`, `--uninstall-opencode`, `--print-config`, `--doctor`.
 
 ---
@@ -119,6 +120,7 @@ antigravity-subagent-mcp --doctor
 | `AGY_MCP_MAX_CONCURRENCY` | `2` | Cross-process standard task concurrency (`1..3`) |
 | `AGY_MCP_MEDIA_COOLDOWN_SEC` | `8` | Post-run cooldown between Nano Banana / media tasks |
 | `AGY_MCP_QUEUE_TIMEOUT_SEC` | `180` | Queue wait timeout for concurrency slots |
+| `AGY_MCP_MAX_INLINE_BYTES` | `32768` | Inline response cap (`4096..262144` bytes); larger outputs spill full text to a file |
 
 ---
 

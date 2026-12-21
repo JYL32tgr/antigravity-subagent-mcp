@@ -82,7 +82,7 @@ fn tool_definitions() -> Value {
                         },
                         "effort": {
                             "type": ["string", "null"],
-                            "description": "Thinking effort (`low`, `medium`, `high`, `xhigh`). Choose the lowest tier that fits to save tokens/latency: `low` = simple lookup, translation, formatting, short Q&A; `medium` = web search synthesis, summarization, routine edits, image prompts (default for `neon`/`hydrogen`); `high` = complex coding, debugging, multi-source analysis (default for `helium`); `xhigh` = hard algorithmic/root-cause reasoning only."
+                            "description": "Thinking effort (`low`, `medium`, `high`, `xhigh`; aliases: `none`/`min` -> `low`, `extra`/`max` -> `xhigh`). Choose the lowest tier that fits to save tokens/latency: `low` = simple lookup, translation, formatting, short Q&A; `medium` = web search synthesis, summarization, routine edits, image prompts (default for `neon`/`hydrogen`); `high` = complex coding, debugging, multi-source analysis (default for `helium`); `xhigh` = hard algorithmic/root-cause reasoning only."
                         },
                         "permission_mode": {
                             "type": "string",
@@ -139,10 +139,29 @@ fn tool_definitions() -> Value {
 }
 
 fn format_subagent_result(res: &SubagentRunResult) -> String {
+    let duration_line = if res.tool_calls_count > 0 || res.subagent_calls_count > 0 {
+        if res.subagent_calls_count > 0 {
+            format!(
+                "**Duration**: `{:.2}s` (attempts: {}, tools: {}, subagents: {})",
+                res.duration_seconds, res.attempts, res.tool_calls_count, res.subagent_calls_count
+            )
+        } else {
+            format!(
+                "**Duration**: `{:.2}s` (attempts: {}, tools: {})",
+                res.duration_seconds, res.attempts, res.tool_calls_count
+            )
+        }
+    } else {
+        format!(
+            "**Duration**: `{:.2}s` (attempts: {})",
+            res.duration_seconds, res.attempts
+        )
+    };
+
     let mut header = vec![
         format!("**Status**: `{}`", res.status),
         format!("**Model**: `{}` ({})", res.resolved_model, res.model_display_name),
-        format!("**Duration**: `{:.2}s` (attempts: {})", res.duration_seconds, res.attempts),
+        duration_line,
         format!(
             "**Zero-Residue Verified**: `{}`",
             if res.zero_residue_verified { "True" } else { "False" }
@@ -178,9 +197,34 @@ fn format_subagent_result(res: &SubagentRunResult) -> String {
     }
 
     if !res.response.trim().is_empty() {
-        parts.push(format!("## Subagent Response\n{}", res.response.trim()));
+        let heading = if res.status == "SUCCESS" {
+            "## Subagent Response"
+        } else {
+            "## Partial Subagent Output (Before Stop)"
+        };
+        parts.push(format!("{heading}\n{}", res.response.trim()));
     } else if res.status == "SUCCESS" && res.structured_output.is_none() {
         parts.push("## Subagent Response\n_(No text response returned.)_".to_string());
+    }
+
+    if res.status != "SUCCESS"
+        && (res.tool_calls_count > 0
+            || res.subagent_calls_count > 0
+            || !res.progress_steps.is_empty()
+            || !res.deliverables.is_empty())
+    {
+        let mut lines = vec![format!(
+            "- Completed steps before stop: tools={}, subagents={}",
+            res.tool_calls_count, res.subagent_calls_count
+        )];
+        for step in &res.progress_steps {
+            lines.push(format!("  - `{step}`"));
+        }
+        lines.push(
+            "_Stateless zero-residue cleanup completed. To continue from this checkpoint, pass harvested deliverables / `context_files` and a brief summary of completed work into a new `delegate_to_antigravity` call._"
+                .to_string(),
+        );
+        parts.push(format!("## Partial Progress Snapshot\n{}", lines.join("\n")));
     }
 
     if let Some(ref so) = res.structured_output {
@@ -565,4 +609,55 @@ pub async fn run_stdio_server() -> Result<(), String> {
     .await;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_result(status: &str, response: &str, steps: Vec<String>) -> SubagentRunResult {
+        SubagentRunResult {
+            status: status.to_string(),
+            resolved_model: "gemini-helium-low".to_string(),
+            model_display_name: "Gemini Helium (Low)".to_string(),
+            response: response.to_string(),
+            duration_seconds: 12.34,
+            error_code: (status != "SUCCESS").then(|| "TIMEOUT_WALL".to_string()),
+            error_message: (status != "SUCCESS").then(|| "Timed out.".to_string()),
+            structured_output: None,
+            usage: None,
+            deliverables: Vec::new(),
+            permission_notices: Vec::new(),
+            media_mode_enforced: false,
+            media_subagent_invoked: false,
+            tool_calls_count: steps.len(),
+            subagent_calls_count: 0,
+            progress_steps: steps,
+            zero_residue_verified: true,
+            cleanup_notes: Vec::new(),
+            attempts: 1,
+        }
+    }
+
+    #[test]
+    fn format_result_success_and_timeout_snapshot() {
+        let ok = format_subagent_result(&sample_result("SUCCESS", "Done.", vec![]));
+        assert!(ok.contains("## Subagent Response\nDone."));
+        assert!(!ok.contains("Partial Progress Snapshot"));
+        assert!(ok.contains("**Duration**: `12.34s` (attempts: 1)"));
+
+        let timed_out = format_subagent_result(&sample_result(
+            "TIMEOUT",
+            "Halfway analysis...",
+            vec![
+                "tool: search_web (DONE x2)".to_string(),
+                "tool: read_file (ACTIVE at stop)".to_string(),
+            ],
+        ));
+        assert!(timed_out.contains("**Duration**: `12.34s` (attempts: 1, tools: 2)"));
+        assert!(timed_out.contains("## Partial Subagent Output (Before Stop)\nHalfway analysis..."));
+        assert!(timed_out.contains("## Partial Progress Snapshot"));
+        assert!(timed_out.contains("tool: search_web (DONE x2)"));
+        assert!(timed_out.contains("tool: read_file (ACTIVE at stop)"));
+    }
 }
